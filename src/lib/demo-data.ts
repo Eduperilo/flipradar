@@ -1,0 +1,60 @@
+import { defaultAssumptions } from "@/features/analyses/schema";
+import type { Analysis, AnalysisInput } from "@/types/analysis";
+
+export const blankAnalysisInput: AnalysisInput = {
+  name: "",
+  city: "",
+  neighborhood: "",
+  propertyType: "Apartamento",
+  area: 0,
+  askingPrice: 0,
+  purchasePrice: 0,
+  itbi: 0,
+  registry: 0,
+  advisory: 0,
+  acquisitionOther: 0,
+  renovation: 0,
+  contingencyPercent: 10,
+  furniture: 0,
+  renovationOther: 0,
+  months: 6,
+  condoMonthly: 0,
+  iptuMonthly: 0,
+  utilitiesMonthly: 0,
+  holdingOtherMonthly: 0,
+  resalePrice: 0,
+  brokeragePercent: 6,
+  saleOther: 0,
+  saleTaxes: 0,
+};
+
+/** Entirely fictitious data; no real property or tax assessment is represented. */
+export const demoAnalysis: Analysis = {
+  id: "00000000-0000-4000-8000-000000000001",
+  createdAt: "2026-09-01T12:00:00.000Z",
+  updatedAt: "2026-09-01T12:00:00.000Z",
+  isDemo: true,
+  input: {
+    ...blankAnalysisInput,
+    name: "Apartamento Águas Claras",
+    city: "Brasília",
+    neighborhood: "Águas Claras",
+    area: 68,
+    askingPrice: 230_000,
+    purchasePrice: 215_000,
+    itbi: 4_300,
+    registry: 2_200,
+    advisory: 1_200,
+    renovation: 30_000,
+    condoMonthly: 650,
+    iptuMonthly: 150,
+    utilitiesMonthly: 100,
+    resalePrice: 320_000,
+    saleOther: 1_500,
+    saleTaxes: 0,
+  },
+  assumptions: {
+    conservative: { ...defaultAssumptions.conservative },
+    optimistic: { ...defaultAssumptions.optimistic },
+  },
+};

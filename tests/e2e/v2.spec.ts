@@ -39,6 +39,30 @@ test("duplica, simula e compara oportunidades sem alterar a original", async ({
   await page.getByRole("dialog").getByRole("button", { name: "Excluir análise" }).click();
 });
 
+test("simulador aceita estados intermediários inválidos sem derrubar a análise", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.goto(demoPath);
+
+  const purchase = page.getByLabel("Simulação: Preço de compra");
+  await purchase.fill("");
+  await expect(page.getByText("Informe um valor numérico válido.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Revise os valores da simulação.", { exact: true })).toBeVisible();
+
+  await purchase.fill("-1");
+  await expect(page.getByText("O valor não pode ser negativo.", { exact: true })).toBeVisible();
+  await page.getByLabel("Simulação: Prazo").fill("1.5");
+  await expect(page.getByText("Use um número inteiro de meses.", { exact: true })).toBeVisible();
+
+  await purchase.fill("190000");
+  await page.getByLabel("Simulação: Prazo").fill("6");
+  await expect(page.getByText("Revise os valores da simulação.", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".simulator-row")).toHaveCount(6);
+  expect(pageErrors).toEqual([]);
+});
+
 test("filtra e exporta a carteira em CSV e JSON", async ({ page }, testInfo) => {
   await page.goto("/analises");
   await page.getByLabel("Filtrar por cidade").selectOption("Brasília");

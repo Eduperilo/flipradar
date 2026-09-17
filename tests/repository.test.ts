@@ -134,6 +134,10 @@ describe("persistência autenticada", () => {
   });
 
   it("não muda para demonstração quando a sessão expira", async () => {
+    const replace = vi.fn();
+    vi.stubGlobal("window", {
+      location: { pathname: "/analises/imovel-a", search: "?edit=1", replace },
+    });
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
@@ -143,6 +147,30 @@ describe("persistência autenticada", () => {
       ),
     );
     await expect(listAnalyses("cloud")).rejects.toThrow("Entre na sua conta");
+    expect(replace).toHaveBeenCalledWith(
+      "/login?session=expired&next=%2Fanalises%2Fimovel-a%3Fedit%3D1",
+    );
+  });
+
+  it.each([403, 404, 422, 500])("não trata HTTP %s como sessão expirada", async (status) => {
+    const replace = vi.fn();
+    vi.stubGlobal("window", { location: { pathname: "/analises", search: "", replace } });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(new Response(JSON.stringify({ error: "Falha específica" }), { status })),
+    );
+    await expect(listAnalyses("cloud")).rejects.toThrow("Falha específica");
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("redireciona também quando um 401 traz corpo inválido", async () => {
+    const replace = vi.fn();
+    vi.stubGlobal("window", { location: { pathname: "/comparar", search: "", replace } });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("inválido", { status: 401 })));
+    await expect(listAnalyses("cloud")).rejects.toThrow("Entre na sua conta");
+    expect(replace).toHaveBeenCalledWith("/login?session=expired&next=%2Fcomparar");
   });
 
   it("retorna null para uma análise não encontrada na conta", async () => {

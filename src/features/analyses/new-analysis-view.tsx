@@ -3,10 +3,11 @@ import { useRouter } from "next/navigation";
 import { useAnalyses } from "@/components/analysis-provider";
 import { PageHeading } from "@/components/ui";
 import { AnalysisForm } from "@/features/analyses/analysis-form";
+import { applyConfirmedMutation } from "@/lib/analysis-state";
 import { saveAnalysis } from "@/lib/repository";
 export function NewAnalysisView() {
   const router = useRouter();
-  const { mode, refresh } = useAnalyses();
+  const { mode, reconcile, upsertAnalysis } = useAnalyses();
   return (
     <>
       <PageHeading
@@ -17,8 +18,11 @@ export function NewAnalysisView() {
       <AnalysisForm
         onCancel={() => router.push("/analises")}
         onSave={async (input, assumptions) => {
-          const saved = await saveAnalysis(mode, input, assumptions);
-          await refresh();
+          const saved = await applyConfirmedMutation(
+            () => saveAnalysis(mode, input, assumptions),
+            upsertAnalysis,
+            reconcile,
+          );
           router.push(`/analises/${saved.id}`);
         }}
       />

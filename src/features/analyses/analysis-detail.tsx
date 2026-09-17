@@ -35,6 +35,7 @@ import {
   sensitivityMatrix,
 } from "@/calculations/finance";
 import { derivedMetrics } from "@/calculations/derived";
+import { applyConfirmedMutation } from "@/lib/analysis-state";
 import { deleteAnalysis, saveAnalysis } from "@/lib/repository";
 import { formatCurrency, formatDate, formatNumber, formatPercent } from "@/lib/format";
 import type { Analysis, ScenarioAssumptions } from "@/types/analysis";
@@ -62,16 +63,8 @@ const ScenarioChart = dynamic(
   },
 );
 
-function AssumptionsEditor({
-  analysis,
-  onClose,
-  onSaved,
-}: {
-  analysis: Analysis;
-  onClose: () => void;
-  onSaved: () => Promise<void>;
-}) {
-  const { mode } = useAnalyses();
+function AssumptionsEditor({ analysis, onClose }: { analysis: Analysis; onClose: () => void }) {
+  const { mode, reconcile, upsertAnalysis } = useAnalyses();
   const [draft, setDraft] = useState(analysis.assumptions);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,8 +79,11 @@ function AssumptionsEditor({
         }
         setBusy(true);
         try {
-          await saveAnalysis(mode, analysis.input, parsed.data, analysis.id);
-          await onSaved();
+          await applyConfirmedMutation(
+            () => saveAnalysis(mode, analysis.input, parsed.data, analysis.id),
+            upsertAnalysis,
+            reconcile,
+          );
           onClose();
         } catch (err) {
           setError(err instanceof Error ? err.message : "Não foi possível salvar as premissas.");
@@ -366,7 +362,8 @@ function Sensitivity({ analysis }: { analysis: Analysis }) {
 }
 
 export function AnalysisDetail({ id }: { id: string }) {
-  const { analyses, loading, error, refresh, mode } = useAnalyses();
+  const { analyses, loading, error, mode, reconcile, upsertAnalysis, removeAnalysis } =
+    useAnalyses();
   const [editing, setEditing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -392,8 +389,11 @@ export function AnalysisDetail({ id }: { id: string }) {
   const derived = derivedMetrics(analysis.input, result, maxPurchasePrice(analysis.input, 20));
   const scenarios = calculateScenarios(analysis.input, analysis.assumptions);
   async function save(input: Analysis["input"], assumptions: ScenarioAssumptions) {
-    await saveAnalysis(mode, input, assumptions, id);
-    await refresh();
+    await applyConfirmedMutation(
+      () => saveAnalysis(mode, input, assumptions, id),
+      upsertAnalysis,
+      reconcile,
+    );
     setEditing(false);
   }
   if (editing)
@@ -447,12 +447,16 @@ export function AnalysisDetail({ id }: { id: string }) {
               setDuplicating(true);
               setActionError(null);
               try {
-                const duplicated = await saveAnalysis(
-                  mode,
-                  { ...analysis.input, name: `${analysis.input.name} — cópia` },
-                  analysis.assumptions,
+                const duplicated = await applyConfirmedMutation(
+                  () =>
+                    saveAnalysis(
+                      mode,
+                      { ...analysis.input, name: `${analysis.input.name} — cópia` },
+                      analysis.assumptions,
+                    ),
+                  upsertAnalysis,
+                  reconcile,
                 );
-                await refresh();
                 router.push(`/analises/${duplicated.id}`);
               } catch (err) {
                 setActionError(
@@ -703,7 +707,6 @@ export function AnalysisDetail({ id }: { id: string }) {
           <AssumptionsEditor
             analysis={analysis}
             onClose={() => assumptionsDialog.current?.close()}
-            onSaved={refresh}
           />
         )}
       </dialog>
@@ -737,8 +740,14 @@ export function AnalysisDetail({ id }: { id: string }) {
               setDeleting(true);
               setActionError(null);
               try {
-                await deleteAnalysis(mode, id);
-                await refresh();
+                await applyConfirmedMutation(
+                  async () => {
+                    await deleteAnalysis(mode, id);
+                    return id;
+                  },
+                  removeAnalysis,
+                  reconcile,
+                );
                 router.push("/analises");
               } catch (err) {
                 setActionError(err instanceof Error ? err.message : "Não foi possível excluir.");

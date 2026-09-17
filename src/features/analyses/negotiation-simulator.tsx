@@ -3,6 +3,11 @@
 import { useMemo, useState } from "react";
 import { RotateCcw, SlidersHorizontal } from "lucide-react";
 import { calculateAnalysis, maxPurchasePrice } from "@/calculations/finance";
+import {
+  parseSimulationDraft,
+  simulationDraftFrom,
+  type SimulationField,
+} from "@/features/analyses/simulation";
 import { formatCurrency, formatPercent } from "@/lib/format";
 import type { Analysis, AnalysisInput, AnalysisResult } from "@/types/analysis";
 
@@ -50,28 +55,22 @@ function metrics(result: AnalysisResult) {
 }
 
 export function NegotiationSimulator({ analysis }: { analysis: Analysis }) {
-  const [draft, setDraft] = useState(() => ({
-    purchasePrice: analysis.input.purchasePrice,
-    renovation: analysis.input.renovation,
-    months: analysis.input.months,
-    resalePrice: analysis.input.resalePrice,
-    brokeragePercent: analysis.input.brokeragePercent,
-  }));
-  const [target, setTarget] = useState(20);
-  const simulationInput = useMemo(() => ({ ...analysis.input, ...draft }), [analysis.input, draft]);
+  const [draft, setDraft] = useState(() => simulationDraftFrom(analysis.input));
+  const [targetDraft, setTargetDraft] = useState("20");
+  const parsed = useMemo(
+    () => parseSimulationDraft(analysis.input, draft, targetDraft),
+    [analysis.input, draft, targetDraft],
+  );
   const current = calculateAnalysis(analysis.input);
-  const simulated = calculateAnalysis(simulationInput);
   const currentMetrics = metrics(current);
-  const simulatedMetrics = metrics(simulated);
-  const maximum = maxPurchasePrice(simulationInput, target);
-  const restore = () =>
-    setDraft({
-      purchasePrice: analysis.input.purchasePrice,
-      renovation: analysis.input.renovation,
-      months: analysis.input.months,
-      resalePrice: analysis.input.resalePrice,
-      brokeragePercent: analysis.input.brokeragePercent,
-    });
+  const simulated = parsed.success ? calculateAnalysis(parsed.input) : null;
+  const simulatedMetrics = simulated ? metrics(simulated) : null;
+  const maximum = parsed.success ? maxPurchasePrice(parsed.input, parsed.target) : null;
+  const errors = parsed.success ? {} : parsed.errors;
+  const restore = () => {
+    setDraft(simulationDraftFrom(analysis.input));
+    setTargetDraft("20");
+  };
   return (
     <section className="card simulator-card" id="simulador">
       <div className="section-heading">
@@ -87,26 +86,37 @@ export function NegotiationSimulator({ analysis }: { analysis: Analysis }) {
       </div>
       <div className="simulator-layout">
         <div className="simulator-fields">
-          {fields.map((field) => (
-            <label className="field" key={field.key}>
-              <span className="field-label">{field.label}</span>
-              <span className="simulator-input">
-                <input
-                  className="input"
-                  aria-label={`Simulação: ${field.label}`}
-                  type="number"
-                  min={field.key === "months" ? 1 : 0}
-                  max={field.key === "brokeragePercent" ? 99.99 : undefined}
-                  step={field.step}
-                  value={draft[field.key as keyof typeof draft]}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, [field.key]: Number(event.target.value) }))
-                  }
-                />
-                {field.suffix && <span>{field.suffix}</span>}
-              </span>
-            </label>
-          ))}
+          {fields.map((field) => {
+            const key = field.key as SimulationField;
+            const errorId = `simulation-${key}-error`;
+            return (
+              <label className="field" key={key}>
+                <span className="field-label">{field.label}</span>
+                <span className="simulator-input">
+                  <input
+                    className="input"
+                    aria-label={`Simulação: ${field.label}`}
+                    type="number"
+                    min={field.key === "months" ? 1 : 0}
+                    max={field.key === "brokeragePercent" ? 99.99 : undefined}
+                    step={field.step}
+                    value={draft[key]}
+                    aria-invalid={Boolean(errors[key])}
+                    aria-describedby={errors[key] ? errorId : undefined}
+                    onChange={(event) =>
+                      setDraft((current) => ({ ...current, [key]: event.target.value }))
+                    }
+                  />
+                  {field.suffix && <span>{field.suffix}</span>}
+                </span>
+                {errors[key] && (
+                  <span className="field-error" id={errorId}>
+                    {errors[key]}
+                  </span>
+                )}
+              </label>
+            );
+          })}
           <label className="field">
             <span className="field-label">ROI alvo</span>
             <span className="simulator-input">
@@ -117,16 +127,29 @@ export function NegotiationSimulator({ analysis }: { analysis: Analysis }) {
                 min="0"
                 max="10000"
                 step="0.1"
-                value={target}
-                onChange={(event) => setTarget(Number(event.target.value))}
+                value={targetDraft}
+                aria-invalid={Boolean(errors.target)}
+                aria-describedby={errors.target ? "simulation-target-error" : undefined}
+                onChange={(event) => setTargetDraft(event.target.value)}
               />
               <span>%</span>
             </span>
+            {errors.target && (
+              <span className="field-error" id="simulation-target-error">
+                {errors.target}
+              </span>
+            )}
           </label>
           <div className="simulator-maximum">
             <SlidersHorizontal size={17} />
             <span>Compra máxima na simulação</span>
-            <strong>{maximum === null ? "Sem preço viável" : formatCurrency(maximum, true)}</strong>
+            <strong>
+              {!parsed.success
+                ? "Revise os valores"
+                : maximum === null
+                  ? "Sem preço viável"
+                  : formatCurrency(maximum, true)}
+            </strong>
           </div>
         </div>
         <div
@@ -141,7 +164,12 @@ export function NegotiationSimulator({ analysis }: { analysis: Analysis }) {
             <span>Simulação</span>
             <span>Diferença</span>
           </div>
-          {simulatedMetrics.map((item, index) => {
+          {!simulatedMetrics && (
+            <p className="notice notice-error" role="status">
+              Revise os valores da simulação.
+            </p>
+          )}
+          {simulatedMetrics?.map((item, index) => {
             const before = currentMetrics[index];
             const delta = item.raw === null || before.raw === null ? null : item.raw - before.raw;
             return (

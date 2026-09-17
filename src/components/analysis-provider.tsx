@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { removeConfirmed, upsertConfirmed } from "@/lib/analysis-state";
 import { listAnalyses, type DataMode } from "@/lib/repository";
 import type { Analysis } from "@/types/analysis";
 
@@ -10,6 +11,9 @@ type AnalysisContextValue = {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
+  reconcile: () => Promise<void>;
+  upsertAnalysis: (analysis: Analysis) => void;
+  removeAnalysis: (id: string) => void;
 };
 const AnalysisContext = createContext<AnalysisContextValue | null>(null);
 export function AnalysisProvider({ mode, children }: { mode: DataMode; children: ReactNode }) {
@@ -26,6 +30,17 @@ export function AnalysisProvider({ mode, children }: { mode: DataMode; children:
       setLoading(false);
     }
   }, [mode]);
+  const reconcile = useCallback(async () => {
+    setAnalyses(await listAnalyses(mode));
+  }, [mode]);
+  const upsertAnalysis = useCallback((analysis: Analysis) => {
+    setAnalyses((current) => upsertConfirmed(current, analysis));
+    setError(null);
+  }, []);
+  const removeAnalysis = useCallback((id: string) => {
+    setAnalyses((current) => removeConfirmed(current, id));
+    setError(null);
+  }, []);
   useEffect(() => {
     let active = true;
     listAnalyses(mode)
@@ -49,7 +64,9 @@ export function AnalysisProvider({ mode, children }: { mode: DataMode; children:
     };
   }, [mode]);
   return (
-    <AnalysisContext.Provider value={{ mode, analyses, loading, error, refresh }}>
+    <AnalysisContext.Provider
+      value={{ mode, analyses, loading, error, refresh, reconcile, upsertAnalysis, removeAnalysis }}
+    >
       {children}
     </AnalysisContext.Provider>
   );

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { analysisInputSchema, assumptionsSchema } from "@/features/analyses/schema";
 import { demoAnalysis } from "@/lib/demo-data";
+import { sessionExpiredLoginUrl } from "@/lib/safe-navigation";
 import type { Analysis } from "@/types/analysis";
 
 export type DataMode = "demo" | "cloud";
@@ -88,16 +89,28 @@ async function apiRequest(path: string, init?: RequestInit): Promise<unknown> {
   try {
     result = await response.json();
   } catch {
+    if (response.status === 401) {
+      redirectExpiredSession();
+      throw new RepositoryError("Entre na sua conta para continuar.", 401);
+    }
     throw new Error("O servidor retornou uma resposta inválida. Tente novamente.");
   }
   if (!response.ok) {
     const error = z.object({ error: z.string() }).safeParse(result);
+    if (response.status === 401) redirectExpiredSession();
     throw new RepositoryError(
       error.success ? error.data.error : "Não foi possível concluir a solicitação.",
       response.status,
     );
   }
   return result;
+}
+
+function redirectExpiredSession(): void {
+  if (typeof window === "undefined") return;
+  window.location.replace(
+    sessionExpiredLoginUrl(`${window.location.pathname}${window.location.search}`),
+  );
 }
 
 export async function listAnalyses(mode: DataMode): Promise<Analysis[]> {

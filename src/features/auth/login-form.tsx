@@ -16,13 +16,27 @@ import { createClient } from "@/lib/supabase/browser";
 import { getAuthCallbackUrl } from "@/lib/supabase/auth";
 import { Logo } from "@/components/ui";
 
-export function LoginForm({ configured, authError }: { configured: boolean; authError: boolean }) {
+export function LoginForm({
+  configured,
+  authError,
+  sessionExpired,
+  returnTo,
+}: {
+  configured: boolean;
+  authError: boolean;
+  sessionExpired: boolean;
+  returnTo: string;
+}) {
   const router = useRouter();
   const [signUp, setSignUp] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(
-    authError ? "O link de acesso expirou ou é inválido. Tente entrar novamente." : null,
+    authError
+      ? "O link de acesso expirou ou é inválido. Tente entrar novamente."
+      : sessionExpired
+        ? "Sua sessão expirou. Entre novamente para continuar."
+        : null,
   );
   const [notice, setNotice] = useState<string | null>(null);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -59,7 +73,7 @@ export function LoginForm({ configured, authError }: { configured: boolean; auth
       }
       const response = await fetch("/auth/cloud", { method: "POST" });
       if (!response.ok) throw new Error("Não foi possível iniciar seu workspace. Tente novamente.");
-      router.replace("/dashboard");
+      router.replace(returnTo);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível conectar. Tente novamente.");

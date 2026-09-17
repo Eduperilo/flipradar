@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 const mocks = vi.hoisted(() => ({ createServerClient: vi.fn(), getClaims: vi.fn() }));
 vi.mock("@supabase/ssr", () => ({ createServerClient: mocks.createServerClient }));
 
-import { proxy } from "@/proxy";
+import { config, proxy } from "@/proxy";
 
 describe("proteção das rotas privadas (mock)", () => {
   beforeEach(() => {
@@ -21,6 +21,18 @@ describe("proteção das rotas privadas (mock)", () => {
     const response = await proxy(new NextRequest("http://127.0.0.1:3000/dashboard"));
     expect(response.status).toBe(307);
     expect(new URL(response.headers.get("location")!).pathname).toBe("/login");
+  });
+
+  it("protege comparar antes de carregar o workspace e preserva retorno interno", async () => {
+    expect(config.matcher).toContain("/comparar/:path*");
+    mocks.getClaims.mockResolvedValue({ data: { claims: null }, error: null });
+    const response = await proxy(
+      new NextRequest("http://127.0.0.1:3000/comparar?ids=imovel-a,imovel-b"),
+    );
+    const location = new URL(response.headers.get("location")!);
+    expect(response.status).toBe(307);
+    expect(location.pathname).toBe("/login");
+    expect(location.searchParams.get("next")).toBe("/comparar?ids=imovel-a,imovel-b");
   });
 
   it("libera uma sessão com claims válidos", async () => {

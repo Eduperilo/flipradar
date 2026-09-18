@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoAnalysis } from "@/lib/demo-data";
 import {
+  AnalysisConflictError,
   DEMO_STORAGE_KEY,
   deleteAnalysis,
   getAnalysis,
@@ -33,6 +34,19 @@ describe("persistência de demonstração", () => {
   beforeEach(() => {
     storage = memoryStorage();
     vi.stubGlobal("window", { localStorage: storage });
+    let queue = Promise.resolve();
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: (_name: string, _options: unknown, action: () => unknown) => {
+          const result = queue.then(action);
+          queue = result.then(
+            () => undefined,
+            () => undefined,
+          );
+          return result;
+        },
+      },
+    });
   });
 
   afterEach(() => vi.unstubAllGlobals());
@@ -56,12 +70,12 @@ describe("persistência de demonstração", () => {
       "demo",
       { ...created.input, purchasePrice: 200_000 },
       created.assumptions,
-      created.id,
+      { id: created.id, expectedVersion: created.version },
     );
     expect(updated.createdAt).toBe(created.createdAt);
     expect(updated.input.purchasePrice).toBe(200_000);
-    await deleteAnalysis("demo", created.id);
-    await deleteAnalysis("demo", demoAnalysis.id);
+    await deleteAnalysis("demo", { id: created.id, expectedVersion: updated.version });
+    await deleteAnalysis("demo", { id: demoAnalysis.id, expectedVersion: demoAnalysis.version });
     expect(await listAnalyses("demo")).toEqual([]);
     expect(await getAnalysis("demo", created.id)).toBeNull();
   });
@@ -104,9 +118,39 @@ describe("persistência de demonstração", () => {
     await listAnalyses("demo");
     const previous = storage.getItem(DEMO_STORAGE_KEY);
     await expect(
-      saveAnalysis("demo", demoAnalysis.input, demoAnalysis.assumptions, "inexistente"),
+      saveAnalysis("demo", demoAnalysis.input, demoAnalysis.assumptions, {
+        id: "inexistente",
+        expectedVersion: 1,
+      }),
     ).rejects.toThrow("não encontrada");
     expect(storage.getItem(DEMO_STORAGE_KEY)).toBe(previous);
+  });
+
+  it("migra dados demo antigos para versão 1 e impede update/delete obsoletos", async () => {
+    const legacy = Object.fromEntries(
+      Object.entries(demoAnalysis).filter(([key]) => key !== "version"),
+    );
+    storage.setItem(DEMO_STORAGE_KEY, JSON.stringify({ version: 1, analyses: [legacy] }));
+    const [tabA] = await listAnalyses("demo");
+    const [tabB] = await listAnalyses("demo");
+    expect(tabA.version).toBe(1);
+    const updated = await saveAnalysis(
+      "demo",
+      { ...tabA.input, purchasePrice: 210_000 },
+      tabA.assumptions,
+      { id: tabA.id, expectedVersion: tabA.version },
+    );
+    expect(updated.version).toBe(2);
+    await expect(
+      saveAnalysis("demo", { ...tabB.input, purchasePrice: 190_000 }, tabB.assumptions, {
+        id: tabB.id,
+        expectedVersion: tabB.version,
+      }),
+    ).rejects.toBeInstanceOf(AnalysisConflictError);
+    await expect(
+      deleteAnalysis("demo", { id: tabB.id, expectedVersion: tabB.version }),
+    ).rejects.toBeInstanceOf(AnalysisConflictError);
+    expect((await getAnalysis("demo", tabA.id))?.input.purchasePrice).toBe(210_000);
   });
 
   it("informa falha de gravação em vez de retornar sucesso", async () => {
@@ -117,6 +161,43 @@ describe("persistência de demonstração", () => {
     await expect(
       saveAnalysis("demo", demoAnalysis.input, demoAnalysis.assumptions),
     ).rejects.toThrow("Não foi possível salvar");
+  });
+
+  it("serializa duas atualizações simultâneas e preserva registros diferentes", async () => {
+    const [original] = await listAnalyses("demo");
+    const results = await Promise.allSettled(
+      [210000, 190000].map((purchasePrice) =>
+        saveAnalysis("demo", { ...original.input, purchasePrice }, original.assumptions, {
+          id: original.id,
+          expectedVersion: 1,
+        }),
+      ),
+    );
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(rejected?.status === "rejected" && rejected.reason).toBeInstanceOf(
+      AnalysisConflictError,
+    );
+    const [first, second] = await Promise.all(
+      ["Casa A", "Casa B"].map((name) =>
+        saveAnalysis("demo", { ...original.input, name }, original.assumptions),
+      ),
+    );
+    await Promise.all(
+      [first, second].map((analysis) =>
+        saveAnalysis("demo", { ...analysis.input, purchasePrice: 180000 }, analysis.assumptions, {
+          id: analysis.id,
+          expectedVersion: 1,
+        }),
+      ),
+    );
+    const portfolio = await listAnalyses("demo");
+    expect(portfolio).toHaveLength(3);
+    for (const id of [first.id, second.id])
+      expect(portfolio.find((analysis) => analysis.id === id)).toMatchObject({
+        version: 2,
+        input: { purchasePrice: 180000 },
+      });
   });
 });
 
@@ -193,5 +274,30 @@ describe("persistência autenticada", () => {
       vi.fn().mockResolvedValue(new Response(JSON.stringify([{ id: "x" }]), { status: 200 })),
     );
     await expect(listAnalyses("cloud")).rejects.toThrow();
+  });
+
+  it("envia If-Match e converte 409 em AnalysisConflictError", async () => {
+    const current = { ...demoAnalysis, version: 2 };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: "Esta análise foi alterada em outro local.",
+          code: "VERSION_CONFLICT",
+          current,
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      saveAnalysis("cloud", demoAnalysis.input, demoAnalysis.assumptions, {
+        id: demoAnalysis.id,
+        expectedVersion: 1,
+      }),
+    ).rejects.toMatchObject({ current });
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/analyses/${demoAnalysis.id}`,
+      expect.objectContaining({ headers: expect.objectContaining({ "If-Match": '"1"' }) }),
+    );
   });
 });

@@ -36,7 +36,7 @@ import {
 } from "@/calculations/finance";
 import { derivedMetrics } from "@/calculations/derived";
 import { applyConfirmedMutation } from "@/lib/analysis-state";
-import { deleteAnalysis, saveAnalysis } from "@/lib/repository";
+import { AnalysisConflictError, deleteAnalysis, saveAnalysis } from "@/lib/repository";
 import { formatCurrency, formatDate, formatNumber, formatPercent } from "@/lib/format";
 import type { Analysis, ScenarioAssumptions } from "@/types/analysis";
 
@@ -66,30 +66,51 @@ const ScenarioChart = dynamic(
 function AssumptionsEditor({ analysis, onClose }: { analysis: Analysis; onClose: () => void }) {
   const { mode, reconcile, upsertAnalysis } = useAnalyses();
   const [draft, setDraft] = useState(analysis.assumptions);
+  const [draftBaseVersion, setDraftBaseVersion] = useState(analysis.version);
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<AnalysisConflictError | null>(null);
+  async function persist(expectedVersion: number) {
+    if (busyRef.current) return;
+    const parsed = assumptionsSchema.safeParse(draft);
+    if (!parsed.success) {
+      setError(parsed.error.issues[0].message);
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await applyConfirmedMutation(
+        () =>
+          saveAnalysis(mode, analysis.input, parsed.data, {
+            id: analysis.id,
+            expectedVersion,
+          }),
+        upsertAnalysis,
+        reconcile,
+      );
+      setDraftBaseVersion(expectedVersion + 1);
+      setConflict(null);
+      onClose();
+    } catch (err) {
+      if (err instanceof AnalysisConflictError) {
+        upsertAnalysis(err.current);
+        setConflict(err);
+        setError(null);
+      } else {
+        setError(err instanceof Error ? err.message : "Não foi possível salvar as premissas.");
+      }
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
   return (
     <form
       onSubmit={async (e) => {
         e.preventDefault();
-        const parsed = assumptionsSchema.safeParse(draft);
-        if (!parsed.success) {
-          setError(parsed.error.issues[0].message);
-          return;
-        }
-        setBusy(true);
-        try {
-          await applyConfirmedMutation(
-            () => saveAnalysis(mode, analysis.input, parsed.data, analysis.id),
-            upsertAnalysis,
-            reconcile,
-          );
-          onClose();
-        } catch (err) {
-          setError(err instanceof Error ? err.message : "Não foi possível salvar as premissas.");
-        } finally {
-          setBusy(false);
-        }
+        if (!conflict) await persist(draftBaseVersion);
       }}
     >
       <div className="dialog-heading">
@@ -152,11 +173,52 @@ function AssumptionsEditor({ analysis, onClose }: { analysis: Analysis; onClose:
           {error}
         </p>
       )}
+      {conflict && (
+        <div className="notice notice-error" role="alert">
+          <p>As premissas foram alteradas em outro local. Seu rascunho foi preservado.</p>
+          <div className="form-actions conflict-actions">
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={(event) =>
+                event.currentTarget.form?.querySelector<HTMLInputElement>("input")?.focus()
+              }
+              disabled={busy}
+            >
+              Continuar revisando meu rascunho
+            </button>
+            <button
+              type="button"
+              className="button button-secondary button-small"
+              onClick={() => {
+                if (
+                  !window.confirm("Carregar as premissas mais recentes e descartar seu rascunho?")
+                )
+                  return;
+                setDraft(conflict.current.assumptions);
+                setDraftBaseVersion(conflict.current.version);
+                setConflict(null);
+              }}
+              disabled={busy}
+            >
+              Carregar versão mais recente
+            </button>
+            <button
+              type="button"
+              className="button button-primary button-small"
+              onClick={() => void persist(conflict.current.version)}
+              disabled={busy}
+            >
+              Sobrescrever com meu rascunho
+            </button>
+          </div>
+        </div>
+      )}
       <div className="form-actions">
         <button type="button" className="button button-secondary" onClick={onClose}>
           Cancelar
         </button>
-        <button className="button button-primary" disabled={busy}>
+        <button className="button button-primary" disabled={busy || Boolean(conflict)}>
           <Save size={15} />
           {busy ? "Salvando…" : "Salvar premissas"}
         </button>
@@ -388,13 +450,27 @@ export function AnalysisDetail({ id }: { id: string }) {
   const result = calculateAnalysis(analysis.input);
   const derived = derivedMetrics(analysis.input, result, maxPurchasePrice(analysis.input, 20));
   const scenarios = calculateScenarios(analysis.input, analysis.assumptions);
-  async function save(input: Analysis["input"], assumptions: ScenarioAssumptions) {
-    await applyConfirmedMutation(
-      () => saveAnalysis(mode, input, assumptions, id),
-      upsertAnalysis,
-      reconcile,
-    );
-    setEditing(false);
+  const analysisVersion = analysis.version;
+  async function save(
+    input: Analysis["input"],
+    assumptions: ScenarioAssumptions,
+    expectedVersion?: number,
+  ) {
+    try {
+      await applyConfirmedMutation(
+        () =>
+          saveAnalysis(mode, input, assumptions, {
+            id,
+            expectedVersion: expectedVersion ?? analysisVersion,
+          }),
+        upsertAnalysis,
+        reconcile,
+      );
+      setEditing(false);
+    } catch (error) {
+      if (error instanceof AnalysisConflictError) upsertAnalysis(error.current);
+      throw error;
+    }
   }
   if (editing)
     return (
@@ -742,7 +818,7 @@ export function AnalysisDetail({ id }: { id: string }) {
               try {
                 await applyConfirmedMutation(
                   async () => {
-                    await deleteAnalysis(mode, id);
+                    await deleteAnalysis(mode, { id, expectedVersion: analysis.version });
                     return id;
                   },
                   removeAnalysis,
@@ -750,7 +826,15 @@ export function AnalysisDetail({ id }: { id: string }) {
                 );
                 router.push("/analises");
               } catch (err) {
-                setActionError(err instanceof Error ? err.message : "Não foi possível excluir.");
+                if (err instanceof AnalysisConflictError) {
+                  upsertAnalysis(err.current);
+                  deleteDialog.current?.close();
+                  setActionError(
+                    "A análise mudou em outro local. Revise a versão atual antes de confirmar a exclusão novamente.",
+                  );
+                } else {
+                  setActionError(err instanceof Error ? err.message : "Não foi possível excluir.");
+                }
                 setDeleting(false);
               }
             }}

@@ -177,7 +177,7 @@ Rotas principais: `/login`, `/esqueci-senha`, `/redefinir-senha`, `/dashboard`, 
 - **Referências por imóvel:** desconto sobre anúncio, valores por m², ganho entre compra e revenda e distâncias até break-even e compra máxima.
 - **Dashboard:** quantidade, capital, lucro potencial, ROI médio, margem média, prazo médio, análise em foco e oportunidades recentes.
 
-O formulário avisa sobre alterações não salvas ao fechar ou recarregar a página e ao usar seu botão de cancelamento. O navegador não oferece uma API universal para interceptar com segurança toda navegação interna; controle de concorrência entre duas edições simultâneas continua como evolução futura.
+O formulário avisa sobre alterações não salvas ao fechar ou recarregar a página e ao usar seu botão de cancelamento. O navegador não oferece uma API universal para interceptar com segurança toda navegação interna. O bloco V2.1 implementa concorrência otimista por `version`, com preservação de rascunho e resolução explícita de conflitos. Sua migration permanece pendente de revisão e aplicação externa; limites e ordem de rollout estão em `DEPLOY.md`.
 
 ## Verificação e deploy
 
@@ -205,7 +205,7 @@ O repositório prepara o deploy; não provisiona automaticamente hospedagem, dom
 ## Evoluções futuras
 
 - Histórico de revisões, compartilhamento controlado e importação explícita da demonstração.
-- Controle otimista de concorrência baseado em `updated_at`.
+- Hardening futuro dos caminhos legados de escrita; a concorrência V2 usa `version`, conforme os limites documentados em `DEPLOY.md`.
 - Custos percentuais de aquisição e cenários de financiamento com fluxo de caixa.
 - Observabilidade, limites operacionais e monitoramento de entrega de email.
 - Pagamentos, importação de portais e IA somente em fases futuras, com requisitos e integrações próprios.

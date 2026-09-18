@@ -2,6 +2,104 @@ import { test, expect } from "@playwright/test";
 
 const demoPath = "/analises/00000000-0000-4000-8000-000000000001";
 
+test("duas abas disputam a mesma revisão com Web Locks reais", async ({ context }) => {
+  const pages = await Promise.all([context.newPage(), context.newPage()]);
+  await Promise.all(
+    pages.map(async (page, index) => {
+      await page.goto(demoPath);
+      await page.getByRole("button", { name: "Editar", exact: true }).click();
+      await page.locator("#analysis-purchasePrice:visible").fill(String(190000 + index * 10000));
+    }),
+  );
+  await Promise.all(
+    pages.map((page) =>
+      page.getByRole("button", { name: "Salvar alterações", exact: true }).click(),
+    ),
+  );
+  await expect
+    .poll(async () => {
+      const conflicts = await Promise.all(
+        pages.map((page) =>
+          page.getByText("Esta análise foi alterada em outro local.", { exact: true }).count(),
+        ),
+      );
+      return conflicts.reduce((sum, count) => sum + count, 0);
+    })
+    .toBe(1);
+  const stored = await pages[0].evaluate(
+    () => JSON.parse(localStorage.getItem("flipradar:analyses:v1")!).analyses[0],
+  );
+  expect(stored.version).toBe(2);
+  expect([190000, 200000]).toContain(stored.input.purchasePrice);
+});
+
+for (const editor of ["formulário", "premissas"] as const) {
+  test(`reconciliação não avança a versão-base do ${editor}`, async ({ context }) => {
+    const pageA = await context.newPage();
+    const pageB = await context.newPage();
+    await pageB.addInitScript(() => {
+      const original = navigator.locks.request.bind(navigator.locks);
+      let calls = 0;
+      Object.defineProperty(navigator.locks, "request", {
+        value: async (
+          name: string,
+          options: LockOptions,
+          callback: LockGrantedCallback<unknown>,
+        ) => {
+          if (name === "flipradar:demo:portfolio" && ++calls === 3) {
+            await new Promise<void>((resolve) => {
+              (window as unknown as { releaseReconciliation: () => void }).releaseReconciliation =
+                resolve;
+            });
+          }
+          const result = await original(name, options, callback);
+          if (calls === 3) document.documentElement.dataset.reconciled = "yes";
+          return result;
+        },
+      });
+    });
+    await pageB.goto(demoPath);
+    await pageB.getByRole("button", { name: "Duplicar análise" }).click();
+    await expect(pageB.getByRole("heading", { name: /— cópia/ })).toBeVisible();
+    await pageB.getByRole("link", { name: "Todas as análises" }).click();
+    await pageB.locator(`a[href="${demoPath}"]:visible`).first().click();
+    if (editor === "formulário") {
+      await pageB.getByRole("button", { name: "Editar", exact: true }).click();
+      await pageB.locator("#analysis-purchasePrice:visible").fill("190000");
+    } else {
+      await pageB.getByRole("button", { name: "Editar premissas" }).click();
+      await pageB.locator("#conservative-resalePercent").fill("-20");
+    }
+    await pageA.goto(demoPath);
+    await pageA.getByRole("button", { name: "Editar", exact: true }).click();
+    await pageA.locator("#analysis-purchasePrice:visible").fill("210000");
+    await pageA.getByRole("button", { name: "Salvar alterações", exact: true }).click();
+    await expect(pageA.getByRole("heading", { name: "Apartamento Águas Claras" })).toBeVisible();
+    await pageB.evaluate(() =>
+      (window as unknown as { releaseReconciliation: () => void }).releaseReconciliation(),
+    );
+    await expect(pageB.locator("html")).toHaveAttribute("data-reconciled", "yes");
+    if (editor === "formulário") {
+      await expect(pageB.locator("#analysis-purchasePrice:visible")).toHaveValue("190000");
+      await pageB.getByRole("button", { name: "Salvar alterações", exact: true }).click();
+      await expect(
+        pageB.getByText("Esta análise foi alterada em outro local.", { exact: true }),
+      ).toBeVisible();
+    } else {
+      await expect(pageB.locator("#conservative-resalePercent")).toHaveValue("-20");
+      await pageB.getByRole("button", { name: "Salvar premissas" }).click();
+      await expect(pageB.getByText(/premissas foram alteradas em outro local/i)).toBeVisible();
+    }
+    expect(
+      await pageB.evaluate((id) => {
+        const records = JSON.parse(localStorage.getItem("flipradar:analyses:v1")!).analyses;
+        const record = records.find((entry: { id: string }) => entry.id === id);
+        return { version: record.version, purchase: record.input.purchasePrice };
+      }, demoPath.split("/").pop()),
+    ).toEqual({ version: 2, purchase: 210000 });
+  });
+}
+
 test("duplica, simula e compara oportunidades sem alterar a original", async ({
   page,
 }, testInfo) => {
@@ -143,4 +241,105 @@ test("avisa antes de descartar alterações não salvas", async ({ page }) => {
   page.once("dialog", async (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Cancelar", exact: true }).click();
   await expect(page).toHaveURL(/\/analises$/);
+});
+
+test("duas abas detectam conflito e preservam o draft até resolução explícita", async ({
+  context,
+}) => {
+  const pageA = await context.newPage();
+  const pageB = await context.newPage();
+  await Promise.all([pageA.goto(demoPath), pageB.goto(demoPath)]);
+
+  await pageA.getByRole("button", { name: "Editar", exact: true }).click();
+  await pageA.locator("#analysis-purchasePrice:visible").fill("210000");
+  await pageA.getByRole("button", { name: "Salvar alterações", exact: true }).click();
+
+  await pageB.getByRole("button", { name: "Editar", exact: true }).click();
+  const draft = pageB.locator("#analysis-purchasePrice:visible");
+  await draft.fill("190000");
+  await pageB.getByRole("button", { name: "Salvar alterações", exact: true }).click();
+  await expect(
+    pageB.getByText("Esta análise foi alterada em outro local.", { exact: true }),
+  ).toBeVisible();
+  await expect(draft).toHaveValue("190000");
+  await expect(
+    pageB.getByRole("button", { name: "Salvar alterações", exact: true }),
+  ).toBeDisabled();
+  expect(
+    await pageB.evaluate(() => {
+      const envelope = JSON.parse(localStorage.getItem("flipradar:analyses:v1")!);
+      return {
+        version: envelope.analyses[0].version,
+        purchasePrice: envelope.analyses[0].input.purchasePrice,
+      };
+    }),
+  ).toEqual({ version: 2, purchasePrice: 210000 });
+
+  pageB.once("dialog", (dialog) => dialog.accept());
+  await pageB.getByRole("button", { name: "Carregar versão mais recente" }).click();
+  await expect(draft).toHaveValue("210000");
+  await draft.fill("205000");
+  await pageB.getByRole("button", { name: "Salvar alterações", exact: true }).click();
+  await expect(pageB.getByRole("heading", { name: "Apartamento Águas Claras" })).toBeVisible();
+  expect(
+    await pageB.evaluate(() => {
+      const envelope = JSON.parse(localStorage.getItem("flipradar:analyses:v1")!);
+      return envelope.analyses[0].version;
+    }),
+  ).toBe(3);
+});
+
+test("sobrescrita de conflito é explícita e usa a versão atual", async ({ context }) => {
+  const pageA = await context.newPage();
+  const pageB = await context.newPage();
+  await Promise.all([pageA.goto(demoPath), pageB.goto(demoPath)]);
+  await pageA.getByRole("button", { name: "Editar", exact: true }).click();
+  await pageA.locator("#analysis-purchasePrice:visible").fill("210000");
+  await pageA.getByRole("button", { name: "Salvar alterações", exact: true }).click();
+  await pageB.getByRole("button", { name: "Editar", exact: true }).click();
+  await pageB.locator("#analysis-purchasePrice:visible").fill("190000");
+  await pageB.getByRole("button", { name: "Salvar alterações", exact: true }).click();
+  await pageB.getByRole("button", { name: "Sobrescrever com meu rascunho" }).click();
+  await expect(pageB.getByRole("heading", { name: "Apartamento Águas Claras" })).toBeVisible();
+  expect(
+    await pageB.evaluate(() => {
+      const analysis = JSON.parse(localStorage.getItem("flipradar:analyses:v1")!).analyses[0];
+      return { version: analysis.version, purchasePrice: analysis.input.purchasePrice };
+    }),
+  ).toEqual({ version: 3, purchasePrice: 190000 });
+});
+
+test("premissas e exclusão também recusam versões obsoletas", async ({ context }) => {
+  const pageA = await context.newPage();
+  const pageB = await context.newPage();
+  await Promise.all([pageA.goto(demoPath), pageB.goto(demoPath)]);
+  await pageA.getByRole("button", { name: "Editar premissas" }).click();
+  await pageB.getByRole("button", { name: "Editar premissas" }).click();
+  await pageA.locator("#conservative-resalePercent").fill("-10");
+  await pageA.getByRole("button", { name: "Salvar premissas" }).click();
+  await pageB.locator("#conservative-resalePercent").fill("-20");
+  await pageB.getByRole("button", { name: "Salvar premissas" }).click();
+  await expect(pageB.getByText(/premissas foram alteradas em outro local/i)).toBeVisible();
+  await expect(pageB.locator("#conservative-resalePercent")).toHaveValue("-20");
+  await pageB.getByRole("button", { name: "Sobrescrever com meu rascunho" }).click();
+  await expect(pageB.getByRole("dialog")).not.toBeVisible();
+
+  const stalePage = await context.newPage();
+  await stalePage.goto(demoPath);
+  await pageA.reload();
+  await pageA.getByRole("button", { name: "Editar", exact: true }).click();
+  await pageA.locator("#analysis-purchasePrice:visible").fill("211000");
+  await pageA.getByRole("button", { name: "Salvar alterações", exact: true }).click();
+  await stalePage.getByRole("button", { name: "Excluir análise" }).click();
+  await stalePage.getByRole("dialog").getByRole("button", { name: "Excluir análise" }).click();
+  await expect(
+    stalePage.locator('[role="alert"]:visible').filter({ hasText: /mudou em outro local/i }),
+  ).toBeVisible();
+  expect(
+    await stalePage.evaluate(() =>
+      JSON.parse(localStorage.getItem("flipradar:analyses:v1")!).analyses.some(
+        (analysis: { id: string }) => analysis.id === "00000000-0000-4000-8000-000000000001",
+      ),
+    ),
+  ).toBe(true);
 });

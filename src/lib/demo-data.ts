@@ -31,6 +31,7 @@ export const blankAnalysisInput: AnalysisInput = {
 /** Entirely fictitious data; no real property or tax assessment is represented. */
 export const demoAnalysis: Analysis = {
   id: "00000000-0000-4000-8000-000000000001",
+  version: 1,
   createdAt: "2026-09-01T12:00:00.000Z",
   updatedAt: "2026-09-01T12:00:00.000Z",
   isDemo: true,

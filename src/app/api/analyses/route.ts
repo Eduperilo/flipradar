@@ -1,5 +1,6 @@
 import {
   ApiError,
+  analysisFromSnapshot,
   assertSameOrigin,
   authenticatedClient,
   handleApi,
@@ -19,21 +20,16 @@ export async function GET() {
 export async function POST(request: Request) {
   return handleApi(async () => {
     assertSameOrigin(request);
-    const { client, user } = await authenticatedClient();
+    const { client } = await authenticatedClient();
     const payload = await parsePayload(request);
-    const { data: id, error } = await client.rpc("save_analysis", {
+    const { data: snapshot, error } = await client.rpc("save_analysis_v2", {
       p_id: null,
+      p_expected_version: null,
       p_input: payload.input as Json,
       p_assumptions: payload.assumptions as Json,
     });
-    if (error || !id)
+    if (error || !snapshot)
       throw new ApiError("Não foi possível salvar a análise. Tente novamente.", 500);
-    const [analysis] = await readAnalyses(client, user.id, id);
-    if (!analysis)
-      throw new ApiError(
-        "A análise foi salva, mas não pôde ser carregada. Atualize a página.",
-        500,
-      );
-    return jsonResponse(analysis, 201);
+    return jsonResponse(analysisFromSnapshot(snapshot), 201);
   });
 }

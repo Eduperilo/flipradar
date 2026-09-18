@@ -14,6 +14,7 @@ export type Database = {
           id: string;
           user_id: string;
           input: Json;
+          version: number;
           created_at: string;
           updated_at: string;
         };
@@ -21,10 +22,11 @@ export type Database = {
           id?: string;
           user_id: string;
           input: Json;
+          version?: number;
           created_at?: string;
           updated_at?: string;
         };
-        Update: { input?: Json; updated_at?: string };
+        Update: { input?: Json; updated_at?: string; version?: number };
         Relationships: [];
       };
       analysis_assumptions: {
@@ -46,6 +48,23 @@ export type Database = {
     Functions: {
       save_analysis: {
         Args: { p_id: string | null; p_input: Json; p_assumptions: Json };
+        Returns: string;
+      };
+      save_analysis_v2: {
+        Args: {
+          p_id: string | null;
+          p_expected_version: number | null;
+          p_input: Json;
+          p_assumptions: Json;
+        };
+        Returns: Json;
+      };
+      read_analyses_v2: {
+        Args: { p_id: string | null };
+        Returns: Json[];
+      };
+      delete_analysis_v2: {
+        Args: { p_id: string; p_expected_version: number };
         Returns: string;
       };
     };

@@ -18,6 +18,7 @@ import { calculateAnalysis } from "@/calculations/finance";
 import { analysisInputSchema, defaultAssumptions } from "@/features/analyses/schema";
 import { blankAnalysisInput } from "@/lib/demo-data";
 import { formatCurrency, formatPercent } from "@/lib/format";
+import { AnalysisConflictError } from "@/lib/repository";
 import {
   PROPERTY_TYPES,
   type Analysis,
@@ -27,7 +28,11 @@ import {
 
 type AnalysisFormProps = {
   initialAnalysis?: Analysis;
-  onSave: (input: AnalysisInput, assumptions: ScenarioAssumptions) => Promise<void>;
+  onSave: (
+    input: AnalysisInput,
+    assumptions: ScenarioAssumptions,
+    expectedVersion?: number,
+  ) => Promise<void>;
   onCancel?: () => void;
 };
 
@@ -190,11 +195,16 @@ function InputField({
 }
 
 export function AnalysisForm({ initialAnalysis, onSave, onCancel }: AnalysisFormProps) {
+  const [draftBaseVersion, setDraftBaseVersion] = useState(initialAnalysis?.version);
+  const [draftAssumptions, setDraftAssumptions] = useState(
+    initialAnalysis?.assumptions ?? defaultAssumptions,
+  );
   const [values, setValues] = useState<FormValues>(() =>
     toFormValues(initialAnalysis?.input ?? blankAnalysisInput),
   );
   const [errors, setErrors] = useState<FieldErrors>({});
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<AnalysisConflictError | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
@@ -242,8 +252,7 @@ export function AnalysisForm({ initialAnalysis, onSave, onCancel }: AnalysisForm
     setErrors((current) => ({ ...current, [name]: error }));
   }
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function saveDraft(expectedVersion?: number) {
     if (submittingRef.current) return;
     const parsed = analysisInputSchema.safeParse(toSchemaInput(values));
     if (!parsed.success) {
@@ -270,8 +279,15 @@ export function AnalysisForm({ initialAnalysis, onSave, onCancel }: AnalysisForm
     setErrors({});
     setSaveError(null);
     try {
-      await onSave(parsed.data, initialAnalysis?.assumptions ?? defaultAssumptions);
+      await onSave(parsed.data, draftAssumptions, expectedVersion ?? draftBaseVersion);
+      setDraftBaseVersion((expectedVersion ?? draftBaseVersion ?? 0) + 1);
+      setConflict(null);
     } catch (error) {
+      if (error instanceof AnalysisConflictError) {
+        setConflict(error);
+        setSaveError(null);
+        return;
+      }
       setSaveError(
         error instanceof Error
           ? error.message
@@ -281,6 +297,12 @@ export function AnalysisForm({ initialAnalysis, onSave, onCancel }: AnalysisForm
       submittingRef.current = false;
       setSubmitting(false);
     }
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (conflict) return;
+    await saveDraft();
   }
 
   const commonProps = { onChange: updateField, onBlur: validateField, disabled: submitting };
@@ -530,6 +552,54 @@ export function AnalysisForm({ initialAnalysis, onSave, onCancel }: AnalysisForm
             </div>
           ) : null}
 
+          {conflict ? (
+            <div className="form-error-summary notice notice-error" role="alert">
+              <CircleAlert size={19} aria-hidden="true" />
+              <div>
+                <strong>Esta análise foi alterada em outro local.</strong>
+                <p>Seu rascunho foi preservado. Escolha como deseja continuar.</p>
+                <div className="form-actions conflict-actions">
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() =>
+                      formRef.current?.querySelector<HTMLInputElement>("input")?.focus()
+                    }
+                    disabled={submitting}
+                  >
+                    Continuar revisando meu rascunho
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => {
+                      if (
+                        !window.confirm("Carregar a versão mais recente e descartar seu rascunho?")
+                      )
+                        return;
+                      setValues(toFormValues(conflict.current.input));
+                      setDraftBaseVersion(conflict.current.version);
+                      setDraftAssumptions(conflict.current.assumptions);
+                      setErrors({});
+                      setConflict(null);
+                    }}
+                    disabled={submitting}
+                  >
+                    Carregar versão mais recente
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-primary button-small"
+                    disabled={submitting}
+                    onClick={() => void saveDraft(conflict.current.version)}
+                  >
+                    Sobrescrever com meu rascunho
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           <div className="form-actions">
             {onCancel ? (
               <button
@@ -543,7 +613,11 @@ export function AnalysisForm({ initialAnalysis, onSave, onCancel }: AnalysisForm
                 Cancelar
               </button>
             ) : null}
-            <button type="submit" className="button button-primary" disabled={submitting}>
+            <button
+              type="submit"
+              className="button button-primary"
+              disabled={submitting || Boolean(conflict)}
+            >
               {submitting ? (
                 <LoaderCircle className="spin" size={18} aria-hidden="true" />
               ) : (

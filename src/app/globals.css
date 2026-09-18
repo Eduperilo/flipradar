@@ -1389,6 +1389,14 @@ table {
   justify-content: flex-end;
   margin-top: 24px;
 }
+.conflict-actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.conflict-actions .button {
+  min-width: 0;
+  white-space: normal;
+}
 .form-tax-notice {
   margin-top: 23px;
   display: flex;
@@ -2703,6 +2711,14 @@ dialog::backdrop {
   }
   .form-actions .button {
     flex: 1;
+  }
+  .conflict-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .conflict-actions .button {
+    flex: none;
+    width: 100%;
   }
   .detail-heading {
     display: block;

@@ -26,6 +26,17 @@ export const analysisPayloadSchema = z
   })
   .strict();
 
+export function parseIfMatch(request: Request): number {
+  const value = request.headers.get("if-match");
+  if (value === null) throw new ApiError("Informe a versão atual da análise.", 428);
+  const match = /^"([1-9]\d*)"$/.exec(value);
+  if (!match) throw new ApiError("A versão informada é inválida.", 400);
+  const version = Number(match[1]);
+  if (!Number.isSafeInteger(version) || version > 2_147_483_647)
+    throw new ApiError("A versão informada é inválida.", 400);
+  return version;
+}
+
 export function validateId(id: string): string {
   const result = z.uuid().safeParse(id);
   if (!result.success) throw new ApiError("Análise não encontrada.", 404);
@@ -88,46 +99,36 @@ export async function readAnalyses(
   userId: string,
   id?: string,
 ): Promise<Analysis[]> {
-  let query = client
-    .from("analyses")
-    .select("id, input, created_at, updated_at")
-    .eq("user_id", userId)
-    .order("updated_at", { ascending: false });
-  if (id) query = query.eq("id", id);
-  const { data: rows, error } = await query;
+  void userId; // Ownership is enforced by auth.uid() and RLS inside the RPC.
+  const { data: rows, error } = await client.rpc("read_analyses_v2", { p_id: id ?? null });
   if (error) throw new ApiError("Não foi possível carregar suas análises. Tente novamente.", 500);
   if (!rows?.length) return [];
 
-  const { data: assumptions, error: assumptionsError } = await client
-    .from("analysis_assumptions")
-    .select("analysis_id, assumptions")
-    .eq("user_id", userId)
-    .in(
-      "analysis_id",
-      rows.map((row) => row.id),
-    );
-  if (assumptionsError) throw new ApiError("Não foi possível carregar os cenários.", 500);
+  return rows.map(analysisFromSnapshot);
+}
 
-  return rows.map((row) => {
-    const input = analysisInputSchema.safeParse(row.input);
-    const scenarioData = assumptionsSchema.safeParse(
-      assumptions?.find((item) => item.analysis_id === row.id)?.assumptions,
-    );
-    if (!input.success || !scenarioData.success) {
-      throw new ApiError(
-        "Uma análise contém dados inválidos. Revise os registros no banco de dados.",
-        500,
-      );
-    }
-    return {
-      id: row.id,
-      input: input.data,
-      assumptions: scenarioData.data,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      isDemo: false,
-    };
-  });
+export function analysisFromSnapshot(value: unknown): Analysis {
+  const parsed = z
+    .object({
+      id: z.uuid(),
+      version: z.number().int().positive(),
+      created_at: z.iso.datetime({ offset: true }),
+      updated_at: z.iso.datetime({ offset: true }),
+      input: analysisInputSchema,
+      assumptions: assumptionsSchema,
+    })
+    .safeParse(value);
+  if (!parsed.success) throw new ApiError("O servidor retornou uma análise inválida.", 500);
+  const row = parsed.data;
+  return {
+    id: row.id,
+    version: row.version,
+    input: row.input,
+    assumptions: row.assumptions,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    isDemo: false,
+  };
 }
 
 export function jsonResponse(data: unknown, status = 200) {

@@ -42,6 +42,7 @@ export interface ScenarioAssumptions {
 
 export interface Analysis {
   id: string;
+  version: number;
   createdAt: string;
   updatedAt: string;
   isDemo: boolean;
